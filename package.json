@@ -1,10 +1,13 @@
 {
   "name": "@averoa/ave-route",
-  "version": "2.0.2",
-  "description": "route like laravel for express",
+  "version": "3.0.0",
+  "description": "Laravel style routing for Express: Controller@method handlers, groups, prefixes, middleware, resource routes and named routes",
   "main": "index.js",
+  "files": [
+    "index.js"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/*.test.js"
   },
   "repository": {
     "type": "git",
@@ -18,7 +21,20 @@
   "homepage": "https://github.com/budiherma1/ave-route#readme",
   "keywords": [
     "route",
+    "router",
     "laravel",
-    "express"
-  ]
+    "express",
+    "controller",
+    "middleware",
+    "resource"
+  ],
+  "engines": {
+    "node": ">=12"
+  },
+  "peerDependencies": {
+    "express": ">=4"
+  },
+  "devDependencies": {
+    "express": "^5.1.0"
+  }
 }
