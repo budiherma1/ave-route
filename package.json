@@ -1,10 +1,11 @@
 {
   "name": "@averoa/ave-route",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Laravel style routing for Express: Controller@method handlers, groups, prefixes, middleware, resource routes and named routes",
   "main": "index.js",
   "files": [
-    "index.js"
+    "index.js",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "node --test test/*.test.js"

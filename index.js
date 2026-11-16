@@ -234,8 +234,21 @@ class aveRoute {
 		if (!route) throw new Error(`ave-route: no route named "${name}"`);
 		if (route.path instanceof RegExp) throw new Error(`ave-route: route "${name}" has a RegExp path`);
 
-		let url = route.path.replace(/:(\w+)(\?)?/g, (match, key, optional) => {
-			if (params[key] !== undefined && params[key] !== null) {
+		const has = (key) => params[key] !== undefined && params[key] !== null;
+
+		// Express 5 optional groups: "/users{/:tab}" keeps the group only when its params are given.
+		let url = route.path;
+		let previous;
+		do {
+			previous = url;
+			url = url.replace(/\{([^{}]*)\}/g, (match, inner) => {
+				const keys = (inner.match(/[:*](\w+)/g) || []).map((k) => k.slice(1));
+				return keys.every(has) ? inner : '';
+			});
+		} while (url !== previous);
+
+		url = url.replace(/:(\w+)(\?)?/g, (match, key, optional) => {
+			if (has(key)) {
 				return encodeURIComponent(params[key]);
 			}
 			if (optional) return '';

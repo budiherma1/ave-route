@@ -1,4 +1,4 @@
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 const express = require('express');
@@ -6,11 +6,16 @@ const Router = require('..');
 
 const base = path.join(__dirname, 'fixtures');
 
+const servers = [];
+after(() => servers.forEach((s) => s.close()));
+const expressMajor = Number(require('express/package.json').version.split('.')[0]);
+
 async function serve(router) {
 	const app = express();
 	app.use(await router.init());
 	app.use((err, req, res, next) => res.status(500).send('error: ' + err.message));
 	const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+	servers.push(server);
 	const url = `http://127.0.0.1:${server.address().port}`;
 	const call = async (p, method = 'GET') => {
 		const res = await fetch(url + p, { method, redirect: 'manual' });
@@ -160,5 +165,28 @@ test('custom controller / middleware folders and method', async () => {
 	r.get('/p', 'PhotoController@index', ['MidA']);
 	const s = await serve(r);
 	assert.equal((await s.call('/p')).body, 'index');
+	s.close();
+});
+
+test('url() supports Express 5 optional groups and they route on Express 5', { skip: expressMajor < 5 && 'Express 4 has no {} groups' }, async () => {
+	const r = make();
+	r.get('/users/:id{/:tab}', 'HomeController@show').name('users.show');
+	r.get('/files{/:dir{/:file}}', 'HomeController@index').name('files');
+	assert.equal(r.url('users.show', { id: 7 }), '/users/7');
+	assert.equal(r.url('users.show', { id: 7, tab: 'posts' }), '/users/7/posts');
+	assert.equal(r.url('files'), '/files');
+	assert.equal(r.url('files', { dir: 'a' }), '/files/a');
+	assert.equal(r.url('files', { dir: 'a', file: 'b' }), '/files/a/b');
+	const s = await serve(r);
+	assert.equal((await s.call('/users/7')).body, 'user 7');
+	assert.equal((await s.call('/users/7/posts')).body, 'user 7');
+	s.close();
+});
+
+test('ES module controllers with export default', async () => {
+	const r = Router().config({ basePath: base, controller: { path: 'esm' } });
+	r.get('/esm', 'EsmController@index');
+	const s = await serve(r);
+	assert.equal((await s.call('/esm')).body, 'esm');
 	s.close();
 });
