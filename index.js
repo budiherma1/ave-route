@@ -17,15 +17,19 @@ const RESOURCE_ACTIONS = [
 	{ action: 'destroy', methods: ['delete'], suffix: '/:param' },
 ];
 
+// A URL or Express path without double slashes and without a slash at the end.
+function cleanPath(value) {
+	return value.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1') || '/';
+}
+
 // Join path segments into one clean express path: "/a//b/" + "c" -> "/a/b/c"
+// An Express 5 optional group brings its own slash: "/users/" + "{/:tab}" -> "/users{/:tab}"
 function joinPath(...parts) {
 	const joined = parts
 		.filter((p) => p !== undefined && p !== null && p !== '')
 		.map(String)
-		.join('/')
-		.replace(/\/{2,}/g, '/');
-	const withLead = joined.charAt(0) === '/' ? joined : '/' + joined;
-	return withLead.length > 1 ? withLead.replace(/\/+$/, '') : withLead;
+		.reduce((all, p) => (p.startsWith('{/') ? all.replace(/\/+$/, '') + p : `${all}/${p}`), '');
+	return cleanPath(joined);
 }
 
 function toArray(value) {
@@ -33,34 +37,91 @@ function toArray(value) {
 	return Array.isArray(value) ? value : [value];
 }
 
+function isClass(value) {
+	return typeof value === 'function' && /^class[\s{]/.test(Function.prototype.toString.call(value));
+}
+
+// "Name" of an imported controller or middleware, for messages and routes().
+function nameOf(value, fallback) {
+	return (value && (value.name || (value.constructor && value.constructor.name))) || fallback;
+}
+
+function handlerName(handler) {
+	if (typeof handler === 'function') return handler.name || 'Closure';
+	return Array.isArray(handler) ? `${nameOf(handler[0], 'Controller')}@${handler[1]}` : handler;
+}
+
+function middlewareName(mid) {
+	if (typeof mid === 'function') return mid.name || 'Closure';
+	return mid && typeof mid === 'object' ? nameOf(mid, 'Object') : String(mid);
+}
+
+// A path can be a string, a RegExp or an array of both.
+function pathName(value) {
+	return toArray(value).map(String).join(', ');
+}
+
 // Run a handler and forward sync throws / rejected promises to next(err).
 function wrap(fn) {
 	return function aveRouteHandler(req, res, next) {
+		// next(undefined) would continue to the next handler, past a middleware that just failed.
+		const fail = (err) => next(err || new Error('ave-route: a handler or middleware failed without an error'));
 		try {
 			const result = fn(req, res, next);
 			if (result && typeof result.then === 'function') {
-				result.then(undefined, next);
+				result.then(undefined, fail);
 			}
 		} catch (err) {
-			next(err);
+			fail(err);
 		}
 	};
 }
 
+// The folder that holds node_modules. pnpm and other linked installs keep the real files in
+// a hidden store, "<root>/node_modules/.pnpm/<package>/node_modules/...", so look for that first.
+function projectRoot(dir) {
+	const store = /^(.*?)[\\/]node_modules[\\/]\.[^\\/]+[\\/]/.exec(dir);
+	return store ? path.resolve(store[1] + path.sep) : path.resolve(dir, '../../..');
+}
+
+// Load a controller or middleware file. Returns the objects to look for the method on, in order.
 async function loadModule(file) {
 	let mod;
 	try {
 		mod = await import(pathToFileURL(file).href);
-	} catch (err) {
+	} catch (cause) {
+		const err = cause && typeof cause === 'object' ? cause : new Error(String(cause));
 		err.message = `ave-route: cannot load "${file}": ${err.message}`;
 		throw err;
 	}
-	let value = mod && mod.default !== undefined ? mod.default : mod;
+	const value = mod && mod.default !== undefined ? mod.default : mod;
+	const found = [value];
+	// TypeScript compiles `export default X` to CommonJS as { __esModule: true, default: X }.
+	if (value && value.__esModule && value.default !== undefined) found.push(value.default);
 	// A class export is instantiated once and reused.
-	if (typeof value === 'function' && /^class[\s{]/.test(Function.prototype.toString.call(value))) {
-		value = new value();
-	}
-	return value;
+	return found.map((v) => (isClass(v) ? new v() : v));
+}
+
+function loadOnce(file, cache) {
+	if (!cache.files[file]) cache.files[file] = loadModule(file);
+	return cache.files[file];
+}
+
+// An imported class is instantiated once per router, an instance is used as is.
+function instanceOf(value, cache) {
+	if (!isClass(value)) return value;
+	if (!cache.classes.has(value)) cache.classes.set(value, new value());
+	return cache.classes.get(value);
+}
+
+// Query string from an object, without its undefined and null values. Also takes what
+// URLSearchParams takes: a string, a list of pairs or another URLSearchParams.
+function toQuery(query) {
+	if (!query) return '';
+	const pairs = typeof query[Symbol.iterator] === 'function'
+		? query
+		: Object.entries(query).filter(([, value]) => value !== undefined && value !== null);
+	return new URLSearchParams(pairs).toString();
 }
 
 class RouteHandle {
@@ -96,16 +157,17 @@ class RouteHandle {
 class aveRoute {
 
 	constructor() {
-		this.basePath = path.resolve(__dirname, '../../..');
+		this.basePath = projectRoot(__dirname);
 		this.c_path = '/app/Controllers/';
 		this.m_path = '/app/Middleware/';
 		this.m_met = 'handle';
 		this.router = express.Router();
 		this.express = this.router;
 		this.allRoutes = [];
-		this.namedRoutes = {};
+		this.namedRoutes = Object.create(null);
 		this.stack = [];
 		this.initialized = false;
+		this.pending = null;
 	}
 
 	static Router() {
@@ -181,12 +243,13 @@ class aveRoute {
 			const except = toArray(options.except);
 			actions = actions.filter((a) => !except.includes(a.action));
 		}
+		const controller = Array.isArray(ct) ? ct[0] : ct;
 		const param = ':' + (options.param || 'id');
 		const baseName = options.name || String(name).replace(/^\/+|\/+$/g, '').replace(/\//g, '.');
 
 		const routes = [];
 		for (const a of actions) {
-			const handler = Array.isArray(ct) ? [ct[0], a.action] : `${ct}@${a.action}`;
+			const handler = typeof controller === 'string' ? `${controller}@${a.action}` : [controller, a.action];
 			const handle = this.proceed(a.methods, joinPath(name, a.suffix.replace(':param', param)), handler, options.middleware);
 			handle.name(`${baseName}.${a.action}`);
 			routes.push(handle._routes[0]);
@@ -213,17 +276,21 @@ class aveRoute {
 		}
 
 		const prefixes = this.stack.map((g) => g.prefix);
+		const fullPath = (p) => {
+			if (!(p instanceof RegExp)) return joinPath(...prefixes, p);
+			if (prefixes.some(Boolean)) {
+				throw new Error('ave-route: RegExp paths cannot be used inside a prefix group');
+			}
+			return p;
+		};
 		const route = {
 			methods,
-			path: pt instanceof RegExp ? pt : joinPath(...prefixes, pt),
+			path: Array.isArray(pt) ? pt.map(fullPath) : fullPath(pt),
 			handler: ct,
 			middleware: [].concat(...this.stack.map((g) => g.middleware), toArray(mid)),
 			namePrefix: this.stack.map((g) => g.as).join(''),
 			name: null,
 		};
-		if (pt instanceof RegExp && prefixes.some(Boolean)) {
-			throw new Error('ave-route: RegExp paths cannot be used inside a prefix group');
-		}
 		this.allRoutes.push(route);
 		return new RouteHandle(this, [route]);
 	}
@@ -232,12 +299,14 @@ class aveRoute {
 	url(name, params = {}, query) {
 		const route = this.namedRoutes[name];
 		if (!route) throw new Error(`ave-route: no route named "${name}"`);
-		if (route.path instanceof RegExp) throw new Error(`ave-route: route "${name}" has a RegExp path`);
+		// A route with several paths uses the first one.
+		const template = toArray(route.path)[0];
+		if (template instanceof RegExp) throw new Error(`ave-route: route "${name}" has a RegExp path`);
 
 		const has = (key) => params[key] !== undefined && params[key] !== null;
 
 		// Express 5 optional groups: "/users{/:tab}" keeps the group only when its params are given.
-		let url = route.path;
+		let url = template;
 		let previous;
 		do {
 			previous = url;
@@ -247,19 +316,21 @@ class aveRoute {
 			});
 		} while (url !== previous);
 
-		url = url.replace(/:(\w+)(\?)?/g, (match, key, optional) => {
+		// Params: ":id", and in Express 4 also ":id?", ":id(\\d+)" and ":path*".
+		// Wildcards: "*path" in Express 5. These keep their slashes.
+		url = url.replace(/([:*])(\w+)(?:\((?:[^()]|\([^()]*\))*\))?(\*)?(\?)?/g, (match, type, key, star, optional) => {
 			if (has(key)) {
-				return encodeURIComponent(params[key]);
+				if (type === ':' && !star) return encodeURIComponent(params[key]);
+				const segments = Array.isArray(params[key]) ? params[key] : String(params[key]).split('/');
+				return segments.map(encodeURIComponent).join('/');
 			}
 			if (optional) return '';
 			throw new Error(`ave-route: missing parameter "${key}" for route "${name}"`);
 		});
-		url = url.replace(/\/{2,}/g, '/').replace(/(.)\/+$/, '$1');
+		url = cleanPath(url);
 
-		if (query && Object.keys(query).length) {
-			url += '?' + new URLSearchParams(query).toString();
-		}
-		return url;
+		const search = toQuery(query);
+		return search ? `${url}?${search}` : url;
 	}
 
 	has(name) {
@@ -270,72 +341,79 @@ class aveRoute {
 	routes() {
 		return this.allRoutes.map((r) => ({
 			methods: r.methods.map((m) => m.toUpperCase()),
-			path: r.path instanceof RegExp ? r.path.toString() : r.path,
+			path: pathName(r.path),
 			name: r.name,
-			handler: typeof r.handler === 'function'
-				? (r.handler.name || 'Closure')
-				: Array.isArray(r.handler)
-					? `${(r.handler[0] && (r.handler[0].name || (r.handler[0].constructor && r.handler[0].constructor.name))) || 'Controller'}@${r.handler[1]}`
-					: r.handler,
-			middleware: r.middleware.map((m) => (typeof m === 'function' ? (m.name || 'Closure') : m)),
+			handler: handlerName(r.handler),
+			middleware: r.middleware.map(middlewareName),
 		}));
 	}
 
 	async resolveController(spec, cache) {
 		if (typeof spec === 'function') return spec;
 
-		let target;
+		let targets;
 		let method;
 		if (Array.isArray(spec)) {
-			target = spec[0];
+			targets = [instanceOf(spec[0], cache)];
 			method = spec[1];
-			if (typeof target === 'function' && /^class[\s{]/.test(Function.prototype.toString.call(target))) {
-				if (!cache.classes.has(target)) cache.classes.set(target, new target());
-				target = cache.classes.get(target);
-			}
 		} else {
 			const at = spec.lastIndexOf('@');
-			const name = spec.slice(0, at);
 			method = spec.slice(at + 1);
-			const file = path.resolve(this.basePath, '.' + path.sep + this.c_path, name + '.js');
-			if (!cache.files[file]) cache.files[file] = loadModule(file);
-			target = await cache.files[file];
+			targets = await loadOnce(path.resolve(this.basePath, '.' + path.sep + this.c_path, spec.slice(0, at) + '.js'), cache);
 		}
 
-		if (!target || typeof target[method] !== 'function') {
-			throw new Error(`ave-route: controller method "${Array.isArray(spec) ? method : spec}" not found`);
+		const target = targets.find((t) => t && typeof t[method] === 'function');
+		if (!target) {
+			throw new Error(`ave-route: controller method "${handlerName(spec)}" not found`);
 		}
 		return target[method].bind(target);
 	}
 
 	async resolveMiddleware(spec, cache) {
-		if (typeof spec === 'function') return spec;
+		if (typeof spec === 'function' && !isClass(spec)) return spec;
 
-		const colon = spec.indexOf(':');
-		const name = colon === -1 ? spec : spec.slice(0, colon);
-		const args = colon === -1 ? [] : spec.slice(colon + 1).split(',').map((s) => s.trim());
-		const file = path.resolve(this.basePath, '.' + path.sep + this.m_path, name + '.js');
-		if (!cache.files[file]) cache.files[file] = loadModule(file);
-		const mod = await cache.files[file];
+		let targets;
+		let name;
+		let args = [];
+		if (typeof spec === 'string') {
+			const colon = spec.indexOf(':');
+			name = colon === -1 ? spec : spec.slice(0, colon);
+			if (colon !== -1) args = spec.slice(colon + 1).split(',').map((s) => s.trim());
+			targets = await loadOnce(path.resolve(this.basePath, '.' + path.sep + this.m_path, name + '.js'), cache);
+		} else {
+			name = middlewareName(spec);
+			targets = [instanceOf(spec, cache)];
+		}
 
-		const fn = typeof mod === 'function' ? mod : mod && mod[this.m_met];
-		if (typeof fn !== 'function') {
+		const target = targets.find((t) => typeof t === 'function' || (t && typeof t[this.m_met] === 'function'));
+		if (!target) {
 			throw new Error(`ave-route: middleware "${name}" has no "${this.m_met}" method`);
 		}
-		const bound = typeof mod === 'function' ? fn : fn.bind(mod);
-		return args.length
-			? (req, res, next) => bound(req, res, next, ...args)
-			: (req, res, next) => bound(req, res, next);
+		const bound = typeof target === 'function' ? target : target[this.m_met].bind(target);
+		return (req, res, next) => bound(req, res, next, ...args);
 	}
 
-	async init() {
-		if (this.initialized) return this.router;
+	init() {
+		// Calls made while the first one is still loading share its result. A failed init() can be retried.
+		if (!this.pending) {
+			this.pending = this.build().catch((err) => {
+				this.pending = null;
+				throw err;
+			});
+		}
+		return this.pending;
+	}
 
+	async build() {
 		const cache = { files: {}, classes: new Map() };
 		const resolved = [];
 		for (const route of this.allRoutes) {
 			const middleware = [];
 			for (const m of route.middleware) {
+				if (!m || !['string', 'function', 'object'].includes(typeof m)) {
+					const on = `${route.methods.join('|').toUpperCase()} ${pathName(route.path)}`;
+					throw new Error(`ave-route: invalid middleware "${m}" on "${on}", use a name, a function, a class or an instance`);
+				}
 				middleware.push(wrap(await this.resolveMiddleware(m, cache)));
 			}
 			const handler = wrap(await this.resolveController(route.handler, cache));
