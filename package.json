@@ -3,12 +3,15 @@
   "version": "3.0.1",
   "description": "Laravel style routing for Express: Controller@method handlers, groups, prefixes, middleware, resource routes and named routes",
   "main": "index.js",
+  "types": "index.d.ts",
   "files": [
     "index.js",
+    "index.d.ts",
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:types": "tsc -p test/types"
   },
   "repository": {
     "type": "git",
@@ -36,6 +39,8 @@
     "express": ">=4"
   },
   "devDependencies": {
-    "express": "^5.1.0"
+    "@types/express": "^5.0.6",
+    "express": "^5.1.0",
+    "typescript": "^7.1.2"
   }
 }

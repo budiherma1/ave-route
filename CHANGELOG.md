@@ -3,6 +3,29 @@
 All notable changes to `@averoa/ave-route` are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- A middleware that fails without giving an error (`Promise.reject()` or `throw undefined`) no longer lets the request through to the controller. The request now ends in your error handler.
+
+### Added
+- TypeScript types.
+- Middleware can be an imported class or instance with a `handle` method. Before, a class failed on every request.
+- `resource()` and `apiResource()` accept an imported controller class or instance.
+- A path can be an array, such as `['/about', '/about-us']`. Before, the route was registered under a path that never matched.
+- Tests run on every push and pull request, on Node.js 18 to 24 with Express 4 and 5. Node.js 12.17, 14 and 16 get a shorter check.
+
+### Fixed
+- Controllers and middleware are found by default when the package is installed with pnpm, or with npm's linked install strategy.
+- Controller and middleware files that TypeScript compiled to CommonJS with `export default` can be loaded.
+- Calling `init()` a second time while the first call is still loading no longer registers every route twice.
+- Express 5 optional groups work at the start of a prefix, and at the start of a path inside a prefix group: `prefix('{/:locale}')` matches `/about` and `/en/about`.
+- `url()` fills in wildcards (`/files/*path`) and removes the pattern of Express 4 parameters (`/users/:id(\d+)`).
+- `url()` leaves `undefined` and `null` out of the query string. Before, it wrote `?page=undefined`.
+- `has()`, `url()` and `.name()` no longer treat names such as `constructor` as already used.
+- Clearer errors for invalid middleware, for a missing method on an imported controller, and for a controller file that throws something other than an `Error`.
+- README: the quick start was missing `UserController` and failed to start. The oldest Node.js version that works is 12.17, not 12.0.
+
 ## [3.0.1] - 2026-11-17
 
 ### Added
@@ -54,5 +77,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - First releases: `Controller@method` routes, `middleware()`, `prefix()` and `group()` with nesting, and `match()`, `any()` and `all()`.
 
+[Unreleased]: https://github.com/budiherma1/ave-route/compare/v3.0.1...HEAD
 [3.0.1]: https://github.com/budiherma1/ave-route/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/budiherma1/ave-route/releases/tag/v3.0.0

@@ -8,6 +8,7 @@ Keep all your routes in one readable file. Point each URL at a `Controller@metho
 
 [![npm version](https://img.shields.io/npm/v/@averoa/ave-route?color=cb3837&logo=npm)](https://www.npmjs.com/package/@averoa/ave-route)
 [![npm downloads](https://img.shields.io/npm/dm/@averoa/ave-route?color=blue)](https://www.npmjs.com/package/@averoa/ave-route)
+[![CI](https://github.com/budiherma1/ave-route/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/budiherma1/ave-route/actions/workflows/ci.yml)
 [![node](https://img.shields.io/node/v/@averoa/ave-route?logo=node.js&logoColor=white)](https://nodejs.org)
 [![express](https://img.shields.io/badge/express-4.x%20%7C%205.x-000000?logo=express)](https://expressjs.com)
 [![license](https://img.shields.io/npm/l/@averoa/ave-route)](LICENSE)
@@ -42,6 +43,7 @@ router.url('admin.users.show', { id: 42 }); // → /admin/users/42
 - [Error handling](#error-handling)
 - [Configuration](#configuration)
 - [Using plain Express routes](#using-plain-express-routes)
+- [TypeScript](#typescript)
 - [API reference](#api-reference)
 - [Upgrading from 2.x](#upgrading-from-2x)
 - [FAQ](#faq)
@@ -60,6 +62,7 @@ Express routing is flexible, but in a large app the routes end up spread over ma
 | 🏷️ **Named routes** | Build URLs by name with `router.url()`. Change a path in one place only. |
 | ⚡ **Async-safe** | Errors thrown in async handlers reach your Express error handler. |
 | 🔍 **Fails early** | A missing controller, method or middleware stops start-up with a clear error, not a request at runtime. |
+| 🧩 **TypeScript types** | Included in the package, with no extra install. |
 | 🔌 **Plain Express underneath** | `init()` returns a normal `express.Router()`, so everything else in Express still works. |
 
 ## Installation
@@ -70,7 +73,7 @@ npm install @averoa/ave-route express
 
 | Requirement | Version |
 | --- | --- |
-| Node.js | 12 or newer |
+| Node.js | 12.17 or newer (Express 5 needs 18 or newer) |
 | Express | 4.x or 5.x (peer dependency) |
 
 ## Quick start
@@ -88,7 +91,7 @@ router.get('/users/:id', 'UserController@show', ['AuthMiddleware']).name('users.
 module.exports = router;
 ```
 
-**2. Write a controller** in `app/Controllers/HomeController.js`:
+**2. Write the controllers.** The first one in `app/Controllers/HomeController.js`:
 
 ```js
 class HomeController {
@@ -98,6 +101,18 @@ class HomeController {
 }
 
 module.exports = new HomeController();
+```
+
+And the second one in `app/Controllers/UserController.js`:
+
+```js
+class UserController {
+  async show(req, res) {
+    res.json({ id: req.params.id });
+  }
+}
+
+module.exports = new UserController();
 ```
 
 **3. Write a middleware** in `app/Middleware/AuthMiddleware.js`:
@@ -142,6 +157,7 @@ my-app/
 ├── app/
 │   ├── Controllers/
 │   │   ├── HomeController.js        → 'HomeController@index'
+│   │   ├── UserController.js        → 'UserController@show'
 │   │   └── Admin/
 │   │       └── UserController.js    → 'Admin/UserController@index'
 │   └── Middleware/
@@ -159,7 +175,7 @@ A controller or middleware file can export any of these:
 | --- | --- | --- |
 | An instance | `module.exports = new HomeController()` | Used as is. |
 | A class | `module.exports = HomeController` | Created once, then reused. |
-| An ES module default | `export default new HomeController()` | Works with `.js` files that are ES modules. |
+| An ES module default | `export default new HomeController()` | Works with `.js` files that are ES modules, and with TypeScript files compiled to CommonJS. |
 | A function (middleware only) | `module.exports = (req, res, next) => next()` | Called as the middleware. |
 
 Controller methods are bound to their controller, so `this` works inside them.
@@ -191,6 +207,13 @@ router.redirect('/home', '/');              // 302 Found
 router.redirect('/old-blog', '/blog', 301); // 301 Moved Permanently
 ```
 
+A path can also be an array, when several URLs use the same handler, or a `RegExp`:
+
+```js
+router.get(['/about', '/about-us'], 'PageController@about');
+router.get(/^\/v\d+$/, 'VersionController@show'); // not inside a prefix group
+```
+
 Leading and trailing slashes are cleaned up for you, so `'users'`, `'/users'` and `'/users/'` give the same route. Paths use [Express route syntax](https://expressjs.com/en/guide/routing.html), including `:params`. Note that Express 5 changed the wildcard and optional-segment syntax.
 
 ## Route handlers
@@ -206,7 +229,7 @@ router.get('/admin', 'Admin/DashboardController@index');
 
 // 3. [controller, method]: pass an instance or a class you already imported
 const UserController = require('../app/Controllers/UserController');
-router.get('/me', [UserController, 'me']);
+router.get('/users/:id', [UserController, 'show']);
 
 // 4. A closure, for small routes
 router.get('/health', (req, res) => res.json({ status: 'ok' }));
@@ -240,15 +263,18 @@ class ThrottleMiddleware {
 }
 ```
 
-### Inline middleware
+### Inline and imported middleware
+
+A middleware can also be a function, or a class or instance you already imported. For a class or instance, ave-route calls the `handle` method:
 
 ```js
 const logRequest = (req, res, next) => {
   console.log(req.method, req.url);
   next();
 };
+const AuthMiddleware = require('../app/Middleware/AuthMiddleware');
 
-router.get('/debug', 'DebugController@index', [logRequest]);
+router.get('/debug', 'DebugController@index', [logRequest, AuthMiddleware]);
 ```
 
 ### Execution order
@@ -258,6 +284,8 @@ Group middleware runs first, from the outermost group in, then the route's own m
 ```text
 outer group → inner group → route middleware → controller
 ```
+
+Chain `.middleware()` before you call `init()`. Middleware added to a route after `init()` does not run.
 
 ## Groups and prefixes
 
@@ -290,6 +318,16 @@ router.middleware(['AuthMiddleware'], () => {
   router.get('profile', 'ProfileController@show');          // protected
 });
 ```
+
+On Express 5, a prefix can be optional:
+
+```js
+router.prefix('{/:locale}', () => {
+  router.get('about', 'PageController@about');              // /about and /en/about
+});
+```
+
+The callback must be synchronous. With an `async` callback, routes defined after an `await` are no longer in the group, so they miss its prefix and middleware.
 
 ## Resource routes
 
@@ -327,6 +365,14 @@ router.resource('photos', 'PhotoController', {
 });
 ```
 
+The controller can also be a class or instance you already imported. For a nested resource, put the parent in the path and set `name`:
+
+```js
+router.resource('photos/:photo/comments', CommentController, { name: 'photos.comments' });
+
+router.url('photos.comments.show', { photo: 3, id: 8 }); // → /photos/3/comments/8
+```
+
 ## Named routes and URL generation
 
 Give a route a name, then build its URL anywhere. If you change the path later, every link still works.
@@ -343,7 +389,10 @@ router.has('users.show');                                  // → true
 
 - Parameter values are URL-encoded.
 - Optional parts are dropped when you don't pass their parameters. Both optional syntaxes work: Express 5's `{/:tab}` and Express 4's `:tab?`.
+- A wildcard such as Express 5's `/files/*path` takes a string or an array: `{ path: 'a/b' }` or `{ path: ['a', 'b'] }`.
+- Query values that are `undefined` or `null` are left out.
 - An unknown name, a missing required parameter, or a duplicate name throws an error.
+- The URL starts at the router. If you mount the router under a path, as in `app.use('/api', ...)`, `url()` does not include `/api`. Use a `prefix()` group instead to have it included.
 
 **Tip:** to use the URL helper in views, share it through `app.locals`:
 
@@ -402,6 +451,8 @@ app.use((err, req, res, next) => {
 });
 ```
 
+A middleware that fails without giving an error, such as `Promise.reject()`, also ends in your error handler instead of continuing to the controller.
+
 `init()` also checks your routes before the server starts. If a controller file is missing, a method is misspelled, or a middleware has no `handle` method, the returned promise rejects with a message that names the problem:
 
 ```text
@@ -410,7 +461,7 @@ Error: ave-route: controller method "UserController@shwo" not found
 
 ## Configuration
 
-Call `config()` before you define routes. Every option is optional, and `config()` returns the router, so you can chain it:
+Call `config()` before `init()`. Every option is optional, and `config()` returns the router, so you can chain it:
 
 ```js
 const path = require('path');
@@ -425,12 +476,12 @@ const router = Router().config({
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `basePath` | The folder that holds `node_modules` | The root folder that the controller and middleware paths start from. |
+| `basePath` | The folder that holds `node_modules`, also with pnpm | The root folder that the controller and middleware paths start from. |
 | `controller.path` | `app/Controllers` | The controllers folder. |
 | `middleware.path` | `app/Middleware` | The middleware folder. |
 | `middleware.method` | `handle` | The method ave-route calls on a middleware object. |
 
-Set `basePath` if your app runs from a monorepo or workspace where `node_modules` is not in your project root.
+Set `basePath` if your app runs from a monorepo or workspace where `node_modules` is not in your project root, or if you use Yarn Plug'n'Play or `npm link`.
 
 ## Using plain Express routes
 
@@ -441,7 +492,29 @@ router.express.get('/raw', (req, res) => res.send('plain Express route'));
 router.express.use('/static', express.static('public'));
 ```
 
-Routes added through `router.express` are registered *before* the ave-route routes, which are added when you call `init()`.
+Your ave-route routes are registered when you call `init()`. What you add to `router.express` before that runs before them, and what you add after it runs after them.
+
+## TypeScript
+
+Types are included. Requests and responses are `any` unless you pass your own types:
+
+```ts
+import Router from '@averoa/ave-route';
+import type { Request, Response } from 'express';
+
+const router = Router<Request, Response>();
+
+router.get('/health', (req, res) => res.json({ path: req.path }));
+```
+
+Controllers and middleware are loaded as `.js` files when the app runs, so point ave-route at your compiled output:
+
+```ts
+const router = Router<Request, Response>().config({
+  controller: { path: 'dist/app/Controllers' },
+  middleware: { path: 'dist/app/Middleware' },
+});
+```
 
 ## API reference
 
@@ -463,7 +536,7 @@ Each of these returns a route object that you can chain `.name()` and `.middlewa
 | `match(methods, path, handler, middleware)` | Registers a route for the listed methods. |
 | `any(path, handler, middleware)` | Registers a route for GET, POST, PUT, PATCH and DELETE. |
 | `all(path, handler, middleware)` | Registers a route for every method, like Express `.all()`. |
-| `redirect(from, to, status = 302)` | Redirects `from` to `to`. |
+| `redirect(from, to, status = 302)` | Redirects `from` to `to`. A group prefix is added to `from`, not to `to`. |
 | `resource(name, controller, options)` | Registers the seven CRUD routes. See [Resource routes](#resource-routes). |
 | `apiResource(name, controller, options)` | Same as `resource()`, without `create` and `edit`. |
 
@@ -480,7 +553,7 @@ Each of these returns a route object that you can chain `.name()` and `.middlewa
 | Method | Description |
 | --- | --- |
 | `.name(name)` | Names the route. Inside a group, the group's `as` prefix is added in front. |
-| `.middleware(list)` | Adds middleware that runs after the group middleware. |
+| `.middleware(list)` | Adds middleware that runs after the group middleware. Call it before `init()`. |
 
 ### Reading routes
 
@@ -507,7 +580,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 <details>
 <summary><b>Can I use it with TypeScript or ES modules?</b></summary>
 
-Yes. You can load ave-route with `import Router from '@averoa/ave-route'`. Controller and middleware files can be ES modules that use `export default`, as long as they still end in `.js`. TypeScript type definitions are not included yet.
+Yes. You can load ave-route with `import Router from '@averoa/ave-route'`. Controller and middleware files can use `export default`, as long as the files that run end in `.js`. For types and compiled output, see [TypeScript](#typescript).
 
 </details>
 
@@ -521,6 +594,8 @@ app.use('/', await webRouter.init());
 app.use('/api', await apiRouter.init());
 ```
 
+`url()` does not include the `/api` that you mount the router on.
+
 </details>
 
 <details>
@@ -533,7 +608,7 @@ Check that the file is in `<basePath>/app/Controllers/` (or the folder you confi
 <details>
 <summary><b>Does it work with Express 4 and Express 5?</b></summary>
 
-Yes. Both are tested. ave-route passes your paths to Express unchanged, so use the path syntax of the Express version you run. Express 5 writes an optional segment as `/users{/:tab}`, while Express 4 writes it as `/users/:tab?`.
+Yes. The tests run on both. ave-route passes your paths to Express unchanged, so use the path syntax of the Express version you run. Express 5 writes an optional segment as `/users{/:tab}`, while Express 4 writes it as `/users/:tab?`.
 
 </details>
 
@@ -553,7 +628,10 @@ git clone https://github.com/budiherma1/ave-route.git
 cd ave-route
 npm install
 npm test
+npm run test:types
 ```
+
+To run the tests on Express 4, run `npm install --no-save express@4` first.
 
 ## License
 
